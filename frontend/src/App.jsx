@@ -4,6 +4,8 @@ import { api } from './services/api';
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
 import UploadResourceModal from './components/UploadResourceModal';
+import EditResourceModal from './components/EditResourceModal';
+import DeleteResourceModal from './components/DeleteResourceModal';
 import ResourceViewerModal from './components/ResourceViewerModal';
 import BackendSettingsModal from './components/BackendSettingsModal';
 import CacheToast from './components/CacheToast';
@@ -30,9 +32,12 @@ export default function App() {
   const [apiError, setApiError] = useState('');
 
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [editingResource, setEditingResource] = useState(null);
+  const [deletingResource, setDeletingResource] = useState(null);
   const [backendModalOpen, setBackendModalOpen] = useState(false);
   const [viewerState, setViewerState] = useState({ resource: null, cacheEvent: null });
   const [toastEvent, setToastEvent] = useState(null);
+  const [feedback, setFeedback] = useState(null);
 
   const loadAllData = useCallback(async () => {
     setApiError('');
@@ -65,6 +70,13 @@ export default function App() {
     const t = setTimeout(() => setToastEvent(null), 4500);
     return () => clearTimeout(t);
   }, [toastEvent]);
+
+  // Auto-hide resource action feedback after 4.5s
+  useEffect(() => {
+    if (!feedback) return;
+    const t = setTimeout(() => setFeedback(null), 4500);
+    return () => clearTimeout(t);
+  }, [feedback]);
 
   const handleGlobalSearch = (val) => {
     setSearchQuery(val);
@@ -104,10 +116,54 @@ export default function App() {
     setToastEvent(null);
   };
 
-  const handleUploaded = async () => {
-    const updatedResList = await api.getResources();
+  const refreshResourcesAndStats = async () => {
+    const [updatedResList, updatedStats] = await Promise.all([
+      api.getResources(),
+      api.getCacheStats(),
+    ]);
     setResources(updatedResList.resources || []);
+    setCacheStats(updatedStats);
+  };
+
+  const handleUploaded = async (createdResource) => {
+    await refreshResourcesAndStats();
     setActiveTab('resources');
+    setFeedback({
+      type: 'success',
+      message: `Uploaded "${createdResource?.title || 'resource'}" successfully.`,
+    });
+  };
+
+  const handleUpdated = async (updatedResource) => {
+    await refreshResourcesAndStats();
+    setViewerState((prev) =>
+      prev.resource &&
+      updatedResource &&
+      (prev.resource.id === updatedResource.id ||
+        prev.resource.cacheKey === updatedResource.cacheKey)
+        ? { ...prev, resource: updatedResource }
+        : prev
+    );
+    setFeedback({
+      type: 'success',
+      message: `Updated "${updatedResource?.title || 'resource'}" successfully.`,
+    });
+  };
+
+  const handleDeleted = async (deletedResource) => {
+    await refreshResourcesAndStats();
+    setViewerState((prev) =>
+      prev.resource &&
+      deletedResource &&
+      (prev.resource.id === deletedResource.id ||
+        prev.resource.cacheKey === deletedResource.cacheKey)
+        ? { resource: null, cacheEvent: null }
+        : prev
+    );
+    setFeedback({
+      type: 'success',
+      message: `Deleted "${deletedResource?.title || 'resource'}" successfully.`,
+    });
   };
 
   return (
@@ -147,6 +203,26 @@ export default function App() {
           </div>
         )}
 
+        {/* Success / Action Feedback Banner */}
+        {feedback && (
+          <div
+            className={`mx-4 sm:mx-6 lg:mx-8 mt-4 p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+              feedback.type === 'error'
+                ? 'bg-rose-50 border-rose-200 text-rose-800'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+            }`}
+          >
+            <span className="font-medium">{feedback.message}</span>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="px-2.5 py-1 rounded-lg bg-white/80 hover:bg-white text-slate-700 font-semibold shrink-0 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-[1440px] w-full mx-auto">
           <AnimatePresence mode="wait">
             <PageTransition key={activeTab}>
@@ -174,6 +250,8 @@ export default function App() {
                   initialSubject={librarySubject}
                   onOpenResource={(r) => handleAccessResource(r, true)}
                   onOpenUpload={() => setUploadOpen(true)}
+                  onEditResource={(r) => setEditingResource(r)}
+                  onDeleteResource={(r) => setDeletingResource(r)}
                 />
               )}
 
@@ -209,6 +287,20 @@ export default function App() {
         isOpen={uploadOpen}
         onClose={() => setUploadOpen(false)}
         onUploaded={handleUploaded}
+      />
+
+      <EditResourceModal
+        resource={editingResource}
+        isOpen={Boolean(editingResource)}
+        onClose={() => setEditingResource(null)}
+        onUpdated={handleUpdated}
+      />
+
+      <DeleteResourceModal
+        resource={deletingResource}
+        isOpen={Boolean(deletingResource)}
+        onClose={() => setDeletingResource(null)}
+        onDeleted={handleDeleted}
       />
 
       <ResourceViewerModal

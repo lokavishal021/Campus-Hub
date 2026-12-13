@@ -11,6 +11,8 @@ export default function ResourceLibraryPage({
   initialSubject = 'All',
   onOpenResource,
   onOpenUpload,
+  onEditResource,
+  onDeleteResource,
 }) {
   const [selectedSubject, setSelectedSubject] = useState(initialSubject);
 
@@ -33,7 +35,7 @@ export default function ResourceLibraryPage({
   }, [resources]);
 
   const types = ['All', 'Notes', 'Question Paper', 'Lab Manual', 'Assignment'];
-  const units = ['All', 'Unit 1', 'Unit 2', 'Unit 3', 'All Units'];
+  const units = ['All', 'Unit 1', 'Unit 2', 'Unit 3', 'Unit 4', 'Unit 5', 'Unit 6', 'All Units'];
 
   const cachedKeySet = useMemo(
     () => new Set((cacheStats?.entries || []).map((e) => e.key)),
@@ -230,6 +232,8 @@ export default function ResourceLibraryPage({
               index={idx}
               isCached={cachedKeySet.has(resource.cacheKey)}
               onOpen={onOpenResource}
+              onEdit={onEditResource}
+              onDelete={onDeleteResource}
             />
           ))}
         </div>

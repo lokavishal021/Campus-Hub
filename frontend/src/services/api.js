@@ -68,7 +68,16 @@ class CampusHubApiClient {
     });
     if (!res.ok) {
       const errText = await res.text().catch(() => res.statusText);
-      throw new Error(`API ${res.status}: ${errText}`);
+      let detail = errText;
+      try {
+        const parsed = JSON.parse(errText);
+        if (parsed && typeof parsed.detail === 'string') {
+          detail = parsed.detail;
+        }
+      } catch {
+        // Keep plain text fallback
+      }
+      throw new Error(`API ${res.status}: ${detail}`);
     }
     return res.json();
   }
@@ -225,6 +234,7 @@ class CampusHubApiClient {
     const cacheKey = `${subjectCode}_${cleanSlug || 'DOC'}`;
     const fileUrl = file ? URL.createObjectURL(file) : null;
     const sizeMb = file ? `${Math.max(0.1, file.size / (1024 * 1024)).toFixed(2)} MB` : '1.2 MB';
+    const rawExt = file?.name?.includes('.') ? `.${file.name.split('.').pop().toLowerCase()}` : '.pdf';
 
     const newResource = {
       id,
@@ -235,7 +245,9 @@ class CampusHubApiClient {
       semester,
       unit,
       type,
-      fileType: file?.name?.split('.').pop()?.toUpperCase() || 'PDF',
+      fileType: rawExt.replace('.', '').toUpperCase() || 'PDF',
+      fileExtension: rawExt,
+      mimeType: file?.type || '',
       fileName: file?.name || `${cacheKey}.pdf`,
       fileSize: sizeMb,
       pages: Math.floor(12 + Math.random() * 28),
@@ -255,6 +267,90 @@ class CampusHubApiClient {
 
     this.previewResources = [newResource, ...this.previewResources];
     return { resource: newResource };
+  }
+
+  async updateResource(idOrKey, formData) {
+    if (this.mode === 'live') {
+      return this._fetchJson(`/api/resources/${encodeURIComponent(idOrKey)}`, {
+        method: 'PUT',
+        body: formData,
+      });
+    }
+
+    const idx = this.previewResources.findIndex(
+      (r) => r.id === idOrKey || r.cacheKey === idOrKey
+    );
+    if (idx === -1) {
+      throw new Error('API 404: Resource not found.');
+    }
+
+    const existing = this.previewResources[idx];
+    const file = formData.get('file');
+    const rawTags = formData.get('tags');
+    let tags = existing.tags || [];
+    if (rawTags !== null) {
+      try {
+        const parsed = JSON.parse(rawTags);
+        if (Array.isArray(parsed)) tags = parsed;
+      } catch {
+        tags = String(rawTags)
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean);
+      }
+    }
+
+    const hasNewFile = file instanceof File && file.name;
+    const nextExt = hasNewFile && file.name.includes('.')
+      ? `.${file.name.split('.').pop().toLowerCase()}`
+      : existing.fileExtension;
+    const updated = {
+      ...existing,
+      title: formData.get('title') ?? existing.title,
+      subject: formData.get('subject') ?? existing.subject,
+      subjectCode: formData.get('subjectCode') ?? existing.subjectCode,
+      semester: formData.get('semester') ?? existing.semester,
+      unit: formData.get('unit') ?? existing.unit,
+      type: formData.get('type') ?? existing.type,
+      author: formData.get('author') || 'Student Contributor',
+      description: formData.get('description') ?? existing.description,
+      tags,
+      ...(hasNewFile
+        ? {
+            fileType: nextExt ? nextExt.replace('.', '').toUpperCase() : 'PDF',
+            fileExtension: nextExt,
+            mimeType: file.type || '',
+            fileName: file.name,
+            fileSize: `${Math.max(0.1, file.size / (1024 * 1024)).toFixed(2)} MB`,
+            fileUrl: URL.createObjectURL(file),
+          }
+        : {}),
+    };
+
+    this.previewResources[idx] = updated;
+    return { resource: updated };
+  }
+
+  async deleteResource(idOrKey) {
+    if (this.mode === 'live') {
+      return this._fetchJson(`/api/resources/${encodeURIComponent(idOrKey)}`, {
+        method: 'DELETE',
+      });
+    }
+
+    const idx = this.previewResources.findIndex(
+      (r) => r.id === idOrKey || r.cacheKey === idOrKey
+    );
+    if (idx === -1) {
+      throw new Error('API 404: Resource not found.');
+    }
+    const [removed] = this.previewResources.splice(idx, 1);
+    return {
+      deleted: true,
+      id: removed.id,
+      cacheKey: removed.cacheKey,
+      message: 'Resource deleted successfully.',
+    };
   }
 
   async getTimetable() {

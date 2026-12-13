@@ -2,6 +2,11 @@ import { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, UploadCloud, FileText, CheckCircle2, Tag } from 'lucide-react';
 import { api } from '../services/api';
+import {
+  FILE_ACCEPT_STRING,
+  SUPPORTED_FORMATS_LABEL,
+  validateSelectedFile,
+} from '../utils/fileTypes';
 
 const SUBJECT_OPTIONS = [
   { name: 'Computer Networks', code: 'CS401' },
@@ -30,6 +35,11 @@ export default function UploadResourceModal({ isOpen, onClose, onUploaded }) {
 
   const handleFilePick = (picked) => {
     if (!picked) return;
+    const validationError = validateSelectedFile(picked);
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
     setFile(picked);
     if (!title) {
       setTitle(picked.name.replace(/\.[^/.]+$/, '').replace(/[-_]+/g, ' '));
@@ -51,7 +61,12 @@ export default function UploadResourceModal({ isOpen, onClose, onUploaded }) {
       return;
     }
     if (!file) {
-      setError('Please select or drop a PDF / study material file.');
+      setError('Please select or drop an academic file.');
+      return;
+    }
+    const validationError = validateSelectedFile(file);
+    if (validationError) {
+      setError(validationError);
       return;
     }
 
@@ -150,7 +165,7 @@ export default function UploadResourceModal({ isOpen, onClose, onUploaded }) {
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".pdf,.doc,.docx,.ppt,.pptx,.txt,.md"
+                  accept={FILE_ACCEPT_STRING}
                   className="hidden"
                   onChange={(e) => handleFilePick(e.target.files?.[0])}
                 />
@@ -175,10 +190,10 @@ export default function UploadResourceModal({ isOpen, onClose, onUploaded }) {
                       <UploadCloud className="w-5 h-5" />
                     </div>
                     <div className="text-sm font-semibold text-slate-800">
-                      Drop your PDF or study file here, or <span className="text-indigo-600">browse</span>
+                      Drop your academic file here, or <span className="text-indigo-600">browse</span>
                     </div>
                     <div className="text-xs text-slate-400">
-                      Supports PDF, DOCX, PPTX, TXT (previewed live in browser)
+                      Supports {SUPPORTED_FORMATS_LABEL} (max 25 MB)
                     </div>
                   </div>
                 )}
@@ -254,7 +269,7 @@ export default function UploadResourceModal({ isOpen, onClose, onUploaded }) {
                     onChange={(e) => setUnit(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-indigo-500 outline-none text-sm bg-white"
                   >
-                    {['Unit 1', 'Unit 2', 'Unit 3', 'Unit 4', 'Unit 5', 'All Units'].map((u) => (
+                    {['Unit 1', 'Unit 2', 'Unit 3', 'Unit 4', 'Unit 5', 'Unit 6', 'All Units'].map((u) => (
                       <option key={u} value={u}>
                         {u}
                       </option>

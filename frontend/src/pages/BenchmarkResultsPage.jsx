@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { BarChart3, Play, Download, TrendingUp, AlertCircle } from 'lucide-react';
+import { BarChart3, Play, Download, TrendingUp, AlertCircle, CheckCircle2 } from 'lucide-react';
 import {
   ResponsiveContainer,
   BarChart,
@@ -32,8 +32,8 @@ export default function BenchmarkResultsPage({ backendMode }) {
   };
 
   useEffect(() => {
-    executeBenchmarks(5, 600);
-  }, []);
+    executeBenchmarks(capacity, requestCount);
+  }, [backendMode]);
 
   const exportReport = () => {
     if (!data) return;
@@ -47,6 +47,11 @@ export default function BenchmarkResultsPage({ backendMode }) {
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  const isLiveBackend = data?.source === 'live-backend';
+  const isPreviewEngine = data
+    ? !isLiveBackend
+    : backendMode === 'preview';
 
   const recency = data?.workloads?.recencyBiased?.metrics;
   const zipf = data?.workloads?.zipfian?.metrics;
@@ -83,10 +88,17 @@ export default function BenchmarkResultsPage({ backendMode }) {
             <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[11px] font-bold uppercase tracking-wider">
               Mandatory Faculty Benchmark
             </span>
-            {backendMode === 'preview' && (
-              <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-semibold">
-                Preview Mode — Live Measured JS Simulation
+            {isLiveBackend ? (
+              <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold inline-flex items-center gap-1">
+                <CheckCircle2 className="w-3 h-3" />
+                Python Backend · Live
               </span>
+            ) : (
+              isPreviewEngine && (
+                <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-semibold">
+                  Preview Mode — Live Measured JS Simulation
+                </span>
+              )
             )}
           </div>
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
@@ -161,12 +173,28 @@ export default function BenchmarkResultsPage({ backendMode }) {
           </select>
         </div>
 
-        <div className="flex-1 min-w-[240px] flex items-center gap-2 text-xs text-slate-500">
-          <AlertCircle className="w-4 h-4 text-indigo-500 shrink-0" />
-          <span>
-            Connect the FastAPI backend (`benchmarks/recency_benchmark.py` &amp; `zipfian_benchmark.py`) in settings to switch from Preview Engine to Python benchmarks.
-          </span>
-        </div>
+        {isLiveBackend ? (
+          <div className="flex-1 min-w-[240px] flex items-center gap-2 text-xs text-emerald-700 font-medium">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>
+              Python Backend · Live — Workloads executed via <code className="font-mono">POST /api/benchmarks/run</code> (<code className="font-mono">benchmark_service.py</code>).
+            </span>
+          </div>
+        ) : isPreviewEngine ? (
+          <div className="flex-1 min-w-[240px] flex items-center gap-2 text-xs text-amber-700">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              Preview Mode active — running local JS simulation. Connect the FastAPI backend in settings to run Python benchmarks (<code className="font-mono">POST /api/benchmarks/run</code>).
+            </span>
+          </div>
+        ) : (
+          <div className="flex-1 min-w-[240px] flex items-center gap-2 text-xs text-slate-500">
+            <AlertCircle className="w-4 h-4 text-indigo-500 shrink-0" />
+            <span>
+              Running benchmarks on FastAPI Python backend...
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Headline Trade-off Insights */}
