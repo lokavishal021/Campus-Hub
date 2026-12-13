@@ -93,7 +93,10 @@ class TestFileStorage(unittest.TestCase):
         self.assertEqual(sanitize_filename("@@@.pdf"), "document.pdf")
         self.assertEqual(sanitize_filename(r"C:\fakepath\os notes.pdf"), "os_notes.pdf")
 
-        for bad_name in ("", "   ", "notes.txt", "script.exe", "noext", "../.."):
+        self.assertEqual(sanitize_filename("lecture_notes.txt"), "lecture_notes.txt")
+        self.assertEqual(sanitize_filename("slides.PPTX"), "slides.pptx")
+
+        for bad_name in ("", "   ", "malware.html", "script.exe", "bundle.js", "noext", "../.."):
             with self.subTest(filename=bad_name):
                 with self.assertRaises(FileValidationError):
                     sanitize_filename(bad_name)

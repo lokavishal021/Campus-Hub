@@ -193,9 +193,20 @@ class _InMemoryCampusRepository:
         return new_id
 
     def update_resource(self, id_or_key: str, data: dict) -> bool:
+        if self.raise_db_error:
+            raise PyMongoError("simulated outage")
         for doc in self.resources:
             if doc.get("id") == id_or_key or doc.get("cacheKey") == id_or_key:
                 doc.update(deepcopy(data))
+                return True
+        return False
+
+    def delete_resource(self, id_or_key: str) -> bool:
+        if self.raise_db_error:
+            raise PyMongoError("simulated outage")
+        for idx, doc in enumerate(self.resources):
+            if doc.get("id") == id_or_key or doc.get("cacheKey") == id_or_key:
+                del self.resources[idx]
                 return True
         return False
 
@@ -241,6 +252,9 @@ class TestMilestone64Endpoints(unittest.TestCase):
             self.assertIn("get", paths["/api/resources"])
             self.assertIn("post", paths["/api/resources"])
             self.assertIn("get", paths["/api/resources/{resource_id}"])
+            self.assertIn("put", paths["/api/resources/{resource_id}"])
+            self.assertIn("patch", paths["/api/resources/{resource_id}"])
+            self.assertIn("delete", paths["/api/resources/{resource_id}"])
             self.assertIn("get", paths["/api/timetable"])
             self.assertIn("get", paths["/api/announcements"])
 

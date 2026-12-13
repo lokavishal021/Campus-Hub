@@ -22,6 +22,8 @@ class Resource(BaseModel):
     unit: str = ""
     type: str = ""
     fileType: str = "PDF"
+    fileExtension: Optional[str] = None
+    mimeType: Optional[str] = None
     fileName: Optional[str] = None
     fileSize: str = ""
     pages: int = Field(default=0, ge=0)
@@ -82,11 +84,65 @@ class ResourceCreate(BaseModel):
         raise ValueError("Tags must be a list of strings or a JSON/comma-separated string.")
 
 
+class ResourceUpdate(BaseModel):
+    """Metadata schema for updating an existing academic resource."""
+
+    title: Optional[str] = None
+    subject: Optional[str] = None
+    subjectCode: Optional[str] = None
+    semester: Optional[str] = None
+    unit: Optional[str] = None
+    type: Optional[str] = None
+    author: Optional[str] = None
+    description: Optional[str] = None
+    tags: Optional[list[str]] = None
+
+    @field_validator("title", "subject", mode="before")
+    @classmethod
+    def strip_required_if_present(cls, value: object) -> Optional[str]:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Field must be a non-empty string.")
+        return value.strip()
+
+    @field_validator(
+        "subjectCode",
+        "semester",
+        "unit",
+        "type",
+        "author",
+        "description",
+        mode="before",
+    )
+    @classmethod
+    def strip_optional_if_present(cls, value: object) -> Optional[str]:
+        if value is None:
+            return None
+        return str(value).strip()
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def parse_optional_tags(cls, value: Any) -> Optional[list[str]]:
+        if value is None:
+            return None
+        return ResourceCreate.parse_tags(value)
+
+
 class ResourceResponse(BaseModel):
     """Response payload for single-resource access and resource upload."""
 
     resource: Resource
     cacheEvent: Optional[CacheEvent] = None
+
+
+class ResourceDeleteResponse(BaseModel):
+    """Response payload confirming resource deletion."""
+
+    deleted: bool = True
+    id: str
+    cacheKey: str
+    message: str = "Resource deleted successfully."
 
 
 class ResourceListResponse(BaseModel):

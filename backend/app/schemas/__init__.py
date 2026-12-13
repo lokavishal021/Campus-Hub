@@ -27,8 +27,10 @@ from app.schemas.campus import (
 from app.schemas.resource import (
     Resource,
     ResourceCreate,
+    ResourceDeleteResponse,
     ResourceListResponse,
     ResourceResponse,
+    ResourceUpdate,
     Subject,
 )
 
@@ -53,8 +55,10 @@ __all__ = [
     "CacheStats",
     "Resource",
     "ResourceCreate",
+    "ResourceDeleteResponse",
     "ResourceListResponse",
     "ResourceResponse",
+    "ResourceUpdate",
     "Subject",
     "TimetableEntry",
     "TimetableListResponse",
