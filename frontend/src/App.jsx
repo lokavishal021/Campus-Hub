@@ -1,0 +1,235 @@
+import { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence } from 'framer-motion';
+import { api } from './services/api';
+import Sidebar from './components/Sidebar';
+import TopBar from './components/TopBar';
+import UploadResourceModal from './components/UploadResourceModal';
+import ResourceViewerModal from './components/ResourceViewerModal';
+import BackendSettingsModal from './components/BackendSettingsModal';
+import CacheToast from './components/CacheToast';
+import { PageTransition } from './components/MotionPrimitives';
+import OverviewPage from './pages/OverviewPage';
+import ResourceLibraryPage from './pages/ResourceLibraryPage';
+import TimetablePage from './pages/TimetablePage';
+import AnnouncementsPage from './pages/AnnouncementsPage';
+import CacheIntelligencePage from './pages/CacheIntelligencePage';
+import PolicyComparisonPage from './pages/PolicyComparisonPage';
+import BenchmarkResultsPage from './pages/BenchmarkResultsPage';
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState('overview');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [librarySubject, setLibrarySubject] = useState('All');
+
+  const [resources, setResources] = useState([]);
+  const [timetable, setTimetable] = useState([]);
+  const [announcements, setAnnouncements] = useState([]);
+  const [cacheStats, setCacheStats] = useState(null);
+  const [backendMode, setBackendMode] = useState(api.getConfig().mode);
+  const [apiError, setApiError] = useState('');
+
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [backendModalOpen, setBackendModalOpen] = useState(false);
+  const [viewerState, setViewerState] = useState({ resource: null, cacheEvent: null });
+  const [toastEvent, setToastEvent] = useState(null);
+
+  const loadAllData = useCallback(async () => {
+    setApiError('');
+    setBackendMode(api.getConfig().mode);
+    try {
+      const [resData, ttData, annData, statsData] = await Promise.all([
+        api.getResources(),
+        api.getTimetable(),
+        api.getAnnouncements(),
+        api.getCacheStats(),
+      ]);
+      setResources(resData.resources || []);
+      setTimetable(ttData.classes || []);
+      setAnnouncements(annData.announcements || []);
+      setCacheStats(statsData);
+    } catch (err) {
+      setApiError(
+        `Unable to reach FastAPI backend (${err.message}). Open Backend Settings to verify URL or switch to Preview Mode.`
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAllData();
+  }, [loadAllData]);
+
+  // Auto-hide floating cache toast after 4.5s
+  useEffect(() => {
+    if (!toastEvent) return;
+    const t = setTimeout(() => setToastEvent(null), 4500);
+    return () => clearTimeout(t);
+  }, [toastEvent]);
+
+  const handleGlobalSearch = (val) => {
+    setSearchQuery(val);
+    if (val.trim() && activeTab !== 'resources') {
+      setActiveTab('resources');
+    }
+  };
+
+  const handleAccessResource = async (resObj, openModal = true) => {
+    try {
+      const result = await api.accessResource(resObj.id || resObj.cacheKey);
+      const updatedStats = await api.getCacheStats();
+      const updatedResList = await api.getResources();
+      setCacheStats(updatedStats);
+      setResources(updatedResList.resources || []);
+      setToastEvent(result.cacheEvent);
+
+      if (openModal) {
+        setViewerState({
+          resource: result.resource || resObj,
+          cacheEvent: result.cacheEvent,
+        });
+      }
+    } catch (err) {
+      setApiError(err.message);
+    }
+  };
+
+  const handleChangePolicy = async (policy, capacity) => {
+    const nextStats = await api.setCachePolicy(policy, capacity);
+    setCacheStats(nextStats);
+  };
+
+  const handleResetCache = async (capacity) => {
+    const nextStats = await api.resetCache(capacity);
+    setCacheStats(nextStats);
+    setToastEvent(null);
+  };
+
+  const handleUploaded = async () => {
+    const updatedResList = await api.getResources();
+    setResources(updatedResList.resources || []);
+    setActiveTab('resources');
+  };
+
+  return (
+    <div className="min-h-screen flex bg-slate-50 text-slate-900">
+      <Sidebar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
+        cacheStats={cacheStats}
+        backendMode={backendMode}
+        onOpenBackendModal={() => setBackendModalOpen(true)}
+      />
+
+      <div className="flex-1 flex flex-col min-w-0">
+        <TopBar
+          onOpenMobileNav={() => setMobileNavOpen(true)}
+          searchQuery={searchQuery}
+          onSearchChange={handleGlobalSearch}
+          onOpenUpload={() => setUploadOpen(true)}
+          cacheStats={cacheStats}
+          onNavigateTab={setActiveTab}
+          backendMode={backendMode}
+          onOpenBackendModal={() => setBackendModalOpen(true)}
+        />
+
+        {/* Error banner when Live mode cannot reach FastAPI */}
+        {apiError && (
+          <div className="mx-4 sm:mx-6 lg:mx-8 mt-4 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center justify-between gap-3">
+            <span>{apiError}</span>
+            <button
+              onClick={() => setBackendModalOpen(true)}
+              className="px-3 py-1.5 rounded-lg bg-rose-600 text-white font-semibold shrink-0 cursor-pointer"
+            >
+              Configure Backend
+            </button>
+          </div>
+        )}
+
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-[1440px] w-full mx-auto">
+          <AnimatePresence mode="wait">
+            <PageTransition key={activeTab}>
+              {activeTab === 'overview' && (
+                <OverviewPage
+                  resources={resources}
+                  cacheStats={cacheStats}
+                  timetable={timetable}
+                  announcements={announcements}
+                  onOpenResource={(r) => handleAccessResource(r, true)}
+                  onNavigate={setActiveTab}
+                  onSelectSubject={(subj) => {
+                    setLibrarySubject(subj);
+                    setActiveTab('resources');
+                  }}
+                />
+              )}
+
+              {activeTab === 'resources' && (
+                <ResourceLibraryPage
+                  resources={resources}
+                  cacheStats={cacheStats}
+                  searchQuery={searchQuery}
+                  onSearchChange={setSearchQuery}
+                  initialSubject={librarySubject}
+                  onOpenResource={(r) => handleAccessResource(r, true)}
+                  onOpenUpload={() => setUploadOpen(true)}
+                />
+              )}
+
+              {activeTab === 'timetable' && <TimetablePage classes={timetable} />}
+
+              {activeTab === 'announcements' && (
+                <AnnouncementsPage announcements={announcements} />
+              )}
+
+              {activeTab === 'cache-intelligence' && (
+                <CacheIntelligencePage
+                  resources={resources}
+                  cacheStats={cacheStats}
+                  onChangePolicy={handleChangePolicy}
+                  onResetCache={handleResetCache}
+                  onTriggerAccess={(r) => handleAccessResource(r, false)}
+                  backendMode={backendMode}
+                />
+              )}
+
+              {activeTab === 'comparison' && <PolicyComparisonPage />}
+
+              {activeTab === 'benchmarks' && (
+                <BenchmarkResultsPage backendMode={backendMode} />
+              )}
+            </PageTransition>
+          </AnimatePresence>
+        </main>
+      </div>
+
+      {/* Modals & Floating Telemetry */}
+      <UploadResourceModal
+        isOpen={uploadOpen}
+        onClose={() => setUploadOpen(false)}
+        onUploaded={handleUploaded}
+      />
+
+      <ResourceViewerModal
+        resource={viewerState.resource}
+        cacheEvent={viewerState.cacheEvent}
+        onClose={() => setViewerState({ resource: null, cacheEvent: null })}
+      />
+
+      <BackendSettingsModal
+        isOpen={backendModalOpen}
+        onClose={() => setBackendModalOpen(false)}
+        onConfigUpdated={loadAllData}
+      />
+
+      <CacheToast
+        event={toastEvent}
+        onInspect={() => {
+          setToastEvent(null);
+          setActiveTab('cache-intelligence');
+        }}
+      />
+    </div>
+  );
+}
