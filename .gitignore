@@ -22,3 +22,7 @@ htmlcov/
 # IDE and editor files
 .vscode/
 .idea/
+
+# Uploaded runtime files
+backend/uploads/*
+!backend/uploads/.gitkeep

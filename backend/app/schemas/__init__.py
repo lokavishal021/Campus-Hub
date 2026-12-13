@@ -1,1 +1,61 @@
-"""Pydantic request and response schemas (implemented in upcoming stages)."""
+"""Pydantic request and response schemas for Smart Campus Hub."""
+
+from app.schemas.cache import (
+    BenchmarkCapacityPoint,
+    BenchmarkPolicyMetrics,
+    BenchmarkRequest,
+    BenchmarkResponse,
+    BenchmarkWorkloadResult,
+    CacheEntryInfo,
+    CacheEvent,
+    CacheLogEntry,
+    CachePolicyUpdate,
+    CacheResetRequest,
+    CacheSimulationPolicyResult,
+    CacheSimulationRequest,
+    CacheSimulationResponse,
+    CacheSimulationStepState,
+    CacheSimulationTraceStep,
+    CacheStats,
+)
+from app.schemas.campus import (
+    Announcement,
+    AnnouncementListResponse,
+    TimetableEntry,
+    TimetableListResponse,
+)
+from app.schemas.resource import (
+    Resource,
+    ResourceCreate,
+    ResourceListResponse,
+    ResourceResponse,
+    Subject,
+)
+
+__all__ = [
+    "Announcement",
+    "AnnouncementListResponse",
+    "BenchmarkCapacityPoint",
+    "BenchmarkPolicyMetrics",
+    "BenchmarkRequest",
+    "BenchmarkResponse",
+    "BenchmarkWorkloadResult",
+    "CacheEntryInfo",
+    "CacheEvent",
+    "CacheLogEntry",
+    "CachePolicyUpdate",
+    "CacheResetRequest",
+    "CacheSimulationPolicyResult",
+    "CacheSimulationRequest",
+    "CacheSimulationResponse",
+    "CacheSimulationStepState",
+    "CacheSimulationTraceStep",
+    "CacheStats",
+    "Resource",
+    "ResourceCreate",
+    "ResourceListResponse",
+    "ResourceResponse",
+    "Subject",
+    "TimetableEntry",
+    "TimetableListResponse",
+]
