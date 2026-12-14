@@ -71,7 +71,41 @@ class CacheStats(BaseModel):
     avgLatencyMs: float = Field(default=0.0, ge=0.0)
     entries: list[CacheEntryInfo] = Field(default_factory=list)
     recentLogs: list[CacheLogEntry] = Field(default_factory=list)
+    sequence: list[str] = Field(default_factory=list)
+    hasExecuted: bool = False
     source: str = "live"
+
+
+class CacheAllStats(BaseModel):
+    """Preserved per-policy live cache snapshots for side-by-side comparison."""
+
+    activePolicy: Literal["FIFO", "LRU", "LFU"]
+    capacity: int = Field(..., ge=1)
+    policies: dict[str, CacheStats] = Field(default_factory=dict)
+    comparedSequence: list[str] = Field(default_factory=list)
+    source: str = "live"
+
+
+class CacheCompareRequest(BaseModel):
+    """Request payload to run FIFO, LRU, and LFU independently on the same sequence."""
+
+    capacity: int = Field(default=4, ge=1, le=100)
+    sequence: list[str] = Field(..., min_length=1)
+
+    @field_validator("capacity", mode="before")
+    @classmethod
+    def reject_bool_capacity(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("Capacity must be an integer, not a boolean.")
+        return value
+
+    @field_validator("sequence")
+    @classmethod
+    def clean_sequence(cls, value: list[str]) -> list[str]:
+        cleaned = [item.strip() for item in value if isinstance(item, str) and item.strip()]
+        if not cleaned:
+            raise ValueError("Sequence must contain at least one non-empty cache key.")
+        return cleaned
 
 
 class CachePolicyUpdate(BaseModel):
@@ -184,14 +218,16 @@ class CacheSimulationResponse(BaseModel):
 
 
 class BenchmarkRequest(BaseModel):
-    """Request payload for running Recency-Biased vs. Zipfian benchmarks."""
+    """Request payload for running Recency-Biased, Zipfian, and Large Policy Difference benchmarks."""
 
     model_config = ConfigDict(extra="ignore")
 
     capacity: int = Field(default=5, ge=1, le=100)
     requestCount: int = Field(default=600, ge=10, le=50000)
+    largeCapacity: int = Field(default=2, ge=1, le=2)
+    largeRequestCount: int = Field(default=10000, ge=10, le=50000)
 
-    @field_validator("capacity", "requestCount", mode="before")
+    @field_validator("capacity", "requestCount", "largeCapacity", "largeRequestCount", mode="before")
     @classmethod
     def reject_bool_numbers(cls, value: object) -> object:
         if isinstance(value, bool):
@@ -205,6 +241,7 @@ class BenchmarkPolicyMetrics(BaseModel):
     hits: int = Field(default=0, ge=0)
     misses: int = Field(default=0, ge=0)
     hitRate: float = Field(default=0.0, ge=0.0, le=100.0)
+    missRate: float = Field(default=0.0, ge=0.0, le=100.0)
     evictions: int = Field(default=0, ge=0)
     executionTimeMs: float = Field(default=0.0, ge=0.0)
 
@@ -214,6 +251,9 @@ class BenchmarkWorkloadResult(BaseModel):
 
     label: str
     description: str
+    capacity: Optional[int] = Field(default=None, ge=1)
+    requestCount: Optional[int] = Field(default=None, ge=1)
+    keys: Optional[list[str]] = None
     metrics: dict[str, BenchmarkPolicyMetrics]
 
 
@@ -234,6 +274,98 @@ class BenchmarkResponse(BaseModel):
 
     capacity: int = Field(..., ge=1)
     requestCount: int = Field(..., ge=1)
+    largeCapacity: int = Field(default=2, ge=1)
+    largeRequestCount: int = Field(default=10000, ge=1)
     source: str = "live"
     workloads: dict[str, BenchmarkWorkloadResult]
     capacityScaling: list[BenchmarkCapacityPoint]
+
+
+class MemoryPressureInjectRequest(BaseModel):
+    """Request payload to simulate injecting a large workload against a memory limit."""
+
+    datasetSize: int = Field(default=10000, ge=100, le=50000)
+    memoryLimitMb: float = Field(default=64.0, ge=4.0, le=2048.0)
+    cacheCapacity: int = Field(default=16, ge=2, le=128)
+    policy: Literal["FIFO", "LRU", "LFU"] = "LRU"
+
+    @field_validator("datasetSize", "memoryLimitMb", "cacheCapacity", mode="before")
+    @classmethod
+    def reject_bool_values(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("Numeric configuration fields must not be booleans.")
+        return value
+
+    @field_validator("policy", mode="before")
+    @classmethod
+    def validate_policy(cls, value: object) -> str:
+        return _normalize_policy_name(value)
+
+
+class MemoryPressureOptimizeRequest(BaseModel):
+    """Request payload to resolve memory pressure via bounded chunked caching."""
+
+    action: Literal["enable_cache", "optimize_policy", "compare_all"] = "optimize_policy"
+    policy: Optional[Literal["FIFO", "LRU", "LFU"]] = None
+    cacheCapacity: Optional[int] = Field(default=None, ge=2, le=128)
+
+    @field_validator("cacheCapacity", mode="before")
+    @classmethod
+    def reject_bool_capacity(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("Capacity must be an integer, not a boolean.")
+        return value
+
+    @field_validator("policy", mode="before")
+    @classmethod
+    def validate_optional_policy(cls, value: object) -> Optional[str]:
+        if value is None:
+            return None
+        return _normalize_policy_name(value)
+
+
+class MemoryPolicyOutcome(BaseModel):
+    """Execution telemetry for one cache policy processing the chunked workload."""
+
+    policy: Literal["FIFO", "LRU", "LFU"]
+    cacheCapacity: int = Field(..., ge=2)
+    hits: int = Field(default=0, ge=0)
+    misses: int = Field(default=0, ge=0)
+    evictions: int = Field(default=0, ge=0)
+    hitRate: float = Field(default=0.0, ge=0.0, le=100.0)
+    processedRequests: int = Field(default=0, ge=0)
+    chunksProcessed: int = Field(default=0, ge=0)
+    memoryUsageAfterMb: float = Field(default=0.0, ge=0.0)
+    executionTimeMs: float = Field(default=0.0, ge=0.0)
+    retainedKeys: list[str] = Field(default_factory=list)
+
+
+class MemoryPressureState(BaseModel):
+    """Full demonstration snapshot for Memory Pressure & Cache Optimization."""
+
+    status: Literal[
+        "IDLE",
+        "PRESSURE_DETECTED",
+        "WITHIN_LIMIT",
+        "CACHE_ENABLED",
+        "OPTIMIZED",
+        "OPTIMIZATION_FAILED",
+    ] = "IDLE"
+    memoryStatus: Literal["IDLE", "WITHIN_LIMIT", "EXCEEDED", "OPTIMIZED"] = "IDLE"
+    cacheStatus: Literal["DISABLED", "ENABLED", "OPTIMIZED"] = "DISABLED"
+    datasetSize: int = Field(default=0, ge=0)
+    keyPoolSize: int = Field(default=0, ge=0)
+    memoryLimitMb: float = Field(default=64.0, gt=0.0)
+    chunkSize: int = Field(default=250, ge=1)
+    chunksProcessed: int = Field(default=0, ge=0)
+    cacheCapacity: int = Field(default=16, ge=2)
+    selectedPolicy: Literal["FIFO", "LRU", "LFU"] = "LRU"
+    memoryUsageBeforeMb: float = Field(default=0.0, ge=0.0)
+    memoryUsageAfterMb: Optional[float] = Field(default=None, ge=0.0)
+    memorySavedMb: float = Field(default=0.0, ge=0.0)
+    memoryReductionPct: float = Field(default=0.0, ge=0.0, le=100.0)
+    memoryExceeded: bool = False
+    errorMessage: str = ""
+    activeResult: Optional[MemoryPolicyOutcome] = None
+    policyComparisons: dict[str, MemoryPolicyOutcome] = Field(default_factory=dict)
+    source: str = "live"

@@ -28,6 +28,9 @@ export default function App() {
   const [timetable, setTimetable] = useState([]);
   const [announcements, setAnnouncements] = useState([]);
   const [cacheStats, setCacheStats] = useState(null);
+  const [policyResults, setPolicyResults] = useState(null);
+  const [recordedSequence, setRecordedSequence] = useState([]);
+  const [memoryDemoState, setMemoryDemoState] = useState(null);
   const [backendMode, setBackendMode] = useState(api.getConfig().mode);
   const [apiError, setApiError] = useState('');
 
@@ -43,16 +46,23 @@ export default function App() {
     setApiError('');
     setBackendMode(api.getConfig().mode);
     try {
-      const [resData, ttData, annData, statsData] = await Promise.all([
+      const [resData, ttData, annData, statsData, allStatsData, memoryData] = await Promise.all([
         api.getResources(),
         api.getTimetable(),
         api.getAnnouncements(),
         api.getCacheStats(),
+        api.getAllCacheStats(),
+        api.getMemoryPressureState(),
       ]);
       setResources(resData.resources || []);
       setTimetable(ttData.classes || []);
       setAnnouncements(annData.announcements || []);
       setCacheStats(statsData);
+      setPolicyResults(allStatsData);
+      setMemoryDemoState(memoryData);
+      if (allStatsData?.comparedSequence?.length) {
+        setRecordedSequence(allStatsData.comparedSequence);
+      }
     } catch (err) {
       setApiError(
         `Unable to reach FastAPI backend (${err.message}). Open Backend Settings to verify URL or switch to Preview Mode.`
@@ -88,10 +98,18 @@ export default function App() {
   const handleAccessResource = async (resObj, openModal = true) => {
     try {
       const result = await api.accessResource(resObj.id || resObj.cacheKey);
-      const updatedStats = await api.getCacheStats();
-      const updatedResList = await api.getResources();
+      const [updatedStats, allStatsData, updatedResList] = await Promise.all([
+        api.getCacheStats(),
+        api.getAllCacheStats(),
+        api.getResources(),
+      ]);
+      const accessedKey = result.cacheEvent?.key || resObj.cacheKey || resObj.id;
       setCacheStats(updatedStats);
+      setPolicyResults(allStatsData);
       setResources(updatedResList.resources || []);
+      if (accessedKey) {
+        setRecordedSequence((prev) => [...prev, accessedKey]);
+      }
       setToastEvent(result.cacheEvent);
 
       if (openModal) {
@@ -106,23 +124,89 @@ export default function App() {
   };
 
   const handleChangePolicy = async (policy, capacity) => {
-    const nextStats = await api.setCachePolicy(policy, capacity);
-    setCacheStats(nextStats);
+    try {
+      const nextStats = await api.setCachePolicy(policy, capacity);
+      const allStatsData = await api.getAllCacheStats();
+      setCacheStats(nextStats);
+      setPolicyResults(allStatsData);
+    } catch (err) {
+      setApiError(err.message);
+    }
   };
 
   const handleResetCache = async (capacity) => {
-    const nextStats = await api.resetCache(capacity);
-    setCacheStats(nextStats);
-    setToastEvent(null);
+    try {
+      const nextStats = await api.resetCache(capacity);
+      const allStatsData = await api.getAllCacheStats();
+      setCacheStats(nextStats);
+      setPolicyResults(allStatsData);
+      setToastEvent(null);
+    } catch (err) {
+      setApiError(err.message);
+    }
+  };
+
+  const handleResetAllCaches = async (capacity) => {
+    try {
+      const allStatsData = await api.resetAllCaches(capacity);
+      setPolicyResults(allStatsData);
+      setCacheStats(allStatsData.policies?.[allStatsData.activePolicy] || null);
+      setRecordedSequence([]);
+      setToastEvent(null);
+    } catch (err) {
+      setApiError(err.message);
+    }
+  };
+
+  const handleCompareAllPolicies = async (sequence, capacity) => {
+    try {
+      const allStatsData = await api.compareAllPolicies(sequence, capacity);
+      setPolicyResults(allStatsData);
+      setCacheStats(allStatsData.policies?.[allStatsData.activePolicy] || null);
+      if (allStatsData?.comparedSequence?.length) {
+        setRecordedSequence(allStatsData.comparedSequence);
+      }
+    } catch (err) {
+      setApiError(err.message);
+    }
+  };
+
+  const handleInjectMemoryWorkload = async (config) => {
+    try {
+      const nextMemoryState = await api.injectMemoryWorkload(config);
+      setMemoryDemoState(nextMemoryState);
+    } catch (err) {
+      setApiError(err.message);
+    }
+  };
+
+  const handleOptimizeMemoryWorkload = async (config) => {
+    try {
+      const nextMemoryState = await api.optimizeMemoryWorkload(config);
+      setMemoryDemoState(nextMemoryState);
+    } catch (err) {
+      setApiError(err.message);
+    }
+  };
+
+  const handleResetMemoryDemo = async () => {
+    try {
+      const nextMemoryState = await api.resetMemoryDemo();
+      setMemoryDemoState(nextMemoryState);
+    } catch (err) {
+      setApiError(err.message);
+    }
   };
 
   const refreshResourcesAndStats = async () => {
-    const [updatedResList, updatedStats] = await Promise.all([
+    const [updatedResList, updatedStats, allStatsData] = await Promise.all([
       api.getResources(),
       api.getCacheStats(),
+      api.getAllCacheStats(),
     ]);
     setResources(updatedResList.resources || []);
     setCacheStats(updatedStats);
+    setPolicyResults(allStatsData);
   };
 
   const handleUploaded = async (createdResource) => {
@@ -265,8 +349,16 @@ export default function App() {
                 <CacheIntelligencePage
                   resources={resources}
                   cacheStats={cacheStats}
+                  policyResults={policyResults}
+                  recordedSequence={recordedSequence}
+                  memoryDemoState={memoryDemoState}
                   onChangePolicy={handleChangePolicy}
                   onResetCache={handleResetCache}
+                  onCompareAll={handleCompareAllPolicies}
+                  onResetAll={handleResetAllCaches}
+                  onInjectMemoryWorkload={handleInjectMemoryWorkload}
+                  onOptimizeMemoryWorkload={handleOptimizeMemoryWorkload}
+                  onResetMemoryDemo={handleResetMemoryDemo}
                   onTriggerAccess={(r) => handleAccessResource(r, false)}
                   backendMode={backendMode}
                 />

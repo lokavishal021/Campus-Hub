@@ -7,9 +7,13 @@ import {
   createPolicyInstance,
   simulateComparison,
   runPreviewBenchmarks,
+  createDefaultMemoryDemoState,
+  injectPreviewMemoryWorkload,
+  optimizePreviewMemoryWorkload,
 } from './previewCacheAdapter';
 
 const DEFAULT_API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+const CACHE_POLICIES = ['FIFO', 'LRU', 'LFU'];
 
 class CampusHubApiClient {
   constructor() {
@@ -20,15 +24,30 @@ class CampusHubApiClient {
     // Local preview state (used strictly in Preview Mode)
     this.previewResources = [...INITIAL_RESOURCES];
     this.previewPolicy = 'LRU';
-    this.previewCapacity = 4;
-    this.previewEngine = createPolicyInstance(this.previewPolicy, this.previewCapacity);
-    this.previewLogs = [];
-    this.stepCounter = 0;
+    this.previewStates = {
+      FIFO: this._createPreviewState('FIFO', 4),
+      LRU: this._createPreviewState('LRU', 4),
+      LFU: this._createPreviewState('LFU', 4),
+    };
+    this.previewComparedSequence = [];
+    this.previewMemoryDemo = createDefaultMemoryDemoState();
 
-    // Seed initial realistic preview cache accesses so Cache Intelligence has initial state
+    // Seed initial realistic preview cache accesses in LRU so Cache Intelligence has initial state
     ['CN_UNIT1', 'AI_UNIT1', 'OS_PYQ25', 'CN_UNIT1', 'JAVA_LAB'].forEach((k) => {
       this._previewAccess(k);
     });
+  }
+
+  _createPreviewState(policy, capacity = 4) {
+    const safeCapacity = Math.max(1, Number(capacity) || 4);
+    return {
+      policy,
+      capacity: safeCapacity,
+      engine: createPolicyInstance(policy, safeCapacity),
+      logs: [],
+      stepCounter: 0,
+      sequence: [],
+    };
   }
 
   setConfig({ baseUrl, mode }) {
@@ -91,30 +110,33 @@ class CampusHubApiClient {
     return map;
   }
 
-  _previewAccess(keyOrId) {
+  _previewAccess(keyOrId, policyOverride = null, incrementResourceCount = true) {
+    const targetPolicy = policyOverride || this.previewPolicy;
+    const state = this.previewStates[targetPolicy];
     const map = this._resourceMapByKey();
     const resObj = map[keyOrId];
     const cacheKey = resObj ? resObj.cacheKey : keyOrId;
-    const result = this.previewEngine.access(cacheKey, {
+    const result = state.engine.access(cacheKey, {
       title: resObj ? resObj.title : cacheKey,
     });
 
-    if (resObj) {
+    if (resObj && incrementResourceCount) {
       resObj.accessCount = (resObj.accessCount || 0) + 1;
     }
 
-    this.stepCounter += 1;
+    state.stepCounter += 1;
+    state.sequence.push(cacheKey);
     const logItem = {
-      step: this.stepCounter,
+      step: state.stepCounter,
       key: cacheKey,
       title: resObj ? resObj.title : cacheKey,
       status: result.status,
       evictedKey: result.evictedKey,
-      policy: this.previewPolicy,
+      policy: targetPolicy,
       latencyMs: result.latencyMs,
       timestamp: new Date().toLocaleTimeString(),
     };
-    this.previewLogs = [logItem, ...this.previewLogs].slice(0, 40);
+    state.logs = [logItem, ...state.logs].slice(0, 40);
 
     return {
       resource: resObj || null,
@@ -122,28 +144,46 @@ class CampusHubApiClient {
     };
   }
 
-  _buildPreviewStats() {
-    const total = this.previewEngine.hits + this.previewEngine.misses;
-    const hitRate = total > 0 ? Number(((this.previewEngine.hits / total) * 100).toFixed(1)) : 0;
+  _buildPreviewStats(policy = this.previewPolicy) {
+    const state = this.previewStates[policy];
+    const total = state.engine.hits + state.engine.misses;
+    const hitRate = total > 0 ? Number(((state.engine.hits / total) * 100).toFixed(1)) : 0;
     const avgLatencyMs =
-      this.previewLogs.length > 0
+      state.logs.length > 0
         ? Number(
             (
-              this.previewLogs.reduce((acc, l) => acc + l.latencyMs, 0) / this.previewLogs.length
+              state.logs.reduce((acc, l) => acc + l.latencyMs, 0) / state.logs.length
             ).toFixed(3)
           )
         : 0;
 
     return {
-      policy: this.previewPolicy,
-      capacity: this.previewCapacity,
-      hits: this.previewEngine.hits,
-      misses: this.previewEngine.misses,
+      policy: state.policy,
+      capacity: state.capacity,
+      hits: state.engine.hits,
+      misses: state.engine.misses,
       hitRate,
-      evictions: this.previewEngine.evictions,
+      evictions: state.engine.evictions,
       avgLatencyMs,
-      entries: this.previewEngine.getEntries(),
-      recentLogs: this.previewLogs,
+      entries: state.engine.getEntries(),
+      recentLogs: state.logs,
+      sequence: [...state.sequence],
+      hasExecuted: total > 0,
+      source: 'preview',
+    };
+  }
+
+  _buildAllPreviewStats() {
+    const activeState = this.previewStates[this.previewPolicy];
+    return {
+      activePolicy: this.previewPolicy,
+      capacity: activeState.capacity,
+      policies: {
+        FIFO: this._buildPreviewStats('FIFO'),
+        LRU: this._buildPreviewStats('LRU'),
+        LFU: this._buildPreviewStats('LFU'),
+      },
+      comparedSequence: [...this.previewComparedSequence],
       source: 'preview',
     };
   }
@@ -371,22 +411,37 @@ class CampusHubApiClient {
     if (this.mode === 'live') {
       return this._fetchJson('/api/cache/stats');
     }
-    return this._buildPreviewStats();
+    return this._buildPreviewStats(this.previewPolicy);
+  }
+
+  async getAllCacheStats() {
+    if (this.mode === 'live') {
+      return this._fetchJson('/api/cache/all-stats');
+    }
+    return this._buildAllPreviewStats();
   }
 
   async setCachePolicy(policy, capacity) {
     if (this.mode === 'live') {
+      const payload = { policy };
+      if (capacity !== undefined && capacity !== null) {
+        payload.capacity = capacity;
+      }
       return this._fetchJson('/api/cache/policy', {
         method: 'POST',
-        body: JSON.stringify({ policy, capacity }),
+        body: JSON.stringify(payload),
       });
     }
-    this.previewPolicy = policy;
-    this.previewCapacity = Math.max(1, Number(capacity) || 4);
-    this.previewEngine = createPolicyInstance(this.previewPolicy, this.previewCapacity);
-    this.previewLogs = [];
-    this.stepCounter = 0;
-    return this._buildPreviewStats();
+    const normalized = String(policy || 'LRU').toUpperCase();
+    const targetState = this.previewStates[normalized] || this._createPreviewState(normalized, 4);
+    if (capacity !== undefined && capacity !== null) {
+      const nextCap = Math.max(1, Number(capacity) || 4);
+      if (nextCap !== targetState.capacity) {
+        this.previewStates[normalized] = this._createPreviewState(normalized, nextCap);
+      }
+    }
+    this.previewPolicy = normalized;
+    return this._buildPreviewStats(normalized);
   }
 
   async resetCache(capacity) {
@@ -396,11 +451,53 @@ class CampusHubApiClient {
         body: JSON.stringify({ capacity }),
       });
     }
-    if (capacity) this.previewCapacity = Math.max(1, Number(capacity));
-    this.previewEngine = createPolicyInstance(this.previewPolicy, this.previewCapacity);
-    this.previewLogs = [];
-    this.stepCounter = 0;
-    return this._buildPreviewStats();
+    const targetCap = capacity
+      ? Math.max(1, Number(capacity))
+      : this.previewStates[this.previewPolicy].capacity;
+    this.previewStates[this.previewPolicy] = this._createPreviewState(this.previewPolicy, targetCap);
+    return this._buildPreviewStats(this.previewPolicy);
+  }
+
+  async resetAllCaches(capacity) {
+    if (this.mode === 'live') {
+      return this._fetchJson('/api/cache/reset-all', {
+        method: 'POST',
+        body: JSON.stringify({ capacity }),
+      });
+    }
+    const targetCap = capacity
+      ? Math.max(1, Number(capacity))
+      : this.previewStates[this.previewPolicy].capacity;
+    for (const pol of CACHE_POLICIES) {
+      this.previewStates[pol] = this._createPreviewState(pol, targetCap);
+    }
+    this.previewComparedSequence = [];
+    this.previewMemoryDemo = createDefaultMemoryDemoState();
+    return this._buildAllPreviewStats();
+  }
+
+  async compareAllPolicies(sequence, capacity) {
+    if (this.mode === 'live') {
+      return this._fetchJson('/api/cache/compare', {
+        method: 'POST',
+        body: JSON.stringify({ capacity, sequence }),
+      });
+    }
+    const targetCap = Math.max(1, Number(capacity) || this.previewStates[this.previewPolicy].capacity);
+    const map = this._resourceMapByKey();
+    const canonicalSequence = (sequence || [])
+      .map((item) => String(item || '').trim())
+      .filter(Boolean)
+      .map((item) => (map[item] ? map[item].cacheKey : item));
+
+    this.previewComparedSequence = [...canonicalSequence];
+    for (const pol of CACHE_POLICIES) {
+      this.previewStates[pol] = this._createPreviewState(pol, targetCap);
+      for (const key of canonicalSequence) {
+        this._previewAccess(key, pol, false);
+      }
+    }
+    return this._buildAllPreviewStats();
   }
 
   async simulateSequence(sequence, capacity) {
@@ -417,14 +514,81 @@ class CampusHubApiClient {
     return simulateComparison(sequence, capacity, this._resourceMapByKey());
   }
 
-  async runBenchmarks(capacity = 5, requestCount = 600) {
+  async runBenchmarks(
+    capacity = 5,
+    requestCount = 600,
+    largeRequestCount = 10000,
+    largeCapacity = 2
+  ) {
     if (this.mode === 'live') {
       return this._fetchJson('/api/benchmarks/run', {
         method: 'POST',
-        body: JSON.stringify({ capacity, requestCount }),
+        body: JSON.stringify({
+          capacity,
+          requestCount,
+          largeRequestCount,
+          largeCapacity,
+        }),
       });
     }
-    return runPreviewBenchmarks(capacity, requestCount);
+    return runPreviewBenchmarks(capacity, requestCount, largeRequestCount, largeCapacity);
+  }
+
+  async getMemoryPressureState() {
+    if (this.mode === 'live') {
+      return this._fetchJson('/api/cache/memory-pressure');
+    }
+    return { ...this.previewMemoryDemo };
+  }
+
+  async injectMemoryWorkload({ datasetSize, memoryLimitMb, cacheCapacity, policy }) {
+    if (this.mode === 'live') {
+      return this._fetchJson('/api/cache/memory-pressure/inject', {
+        method: 'POST',
+        body: JSON.stringify({
+          datasetSize,
+          memoryLimitMb,
+          cacheCapacity,
+          policy,
+        }),
+      });
+    }
+    this.previewMemoryDemo = injectPreviewMemoryWorkload({
+      datasetSize,
+      memoryLimitMb,
+      cacheCapacity,
+      policy,
+    });
+    return { ...this.previewMemoryDemo };
+  }
+
+  async optimizeMemoryWorkload({ action, policy, cacheCapacity }) {
+    if (this.mode === 'live') {
+      return this._fetchJson('/api/cache/memory-pressure/optimize', {
+        method: 'POST',
+        body: JSON.stringify({
+          action,
+          policy,
+          cacheCapacity,
+        }),
+      });
+    }
+    this.previewMemoryDemo = optimizePreviewMemoryWorkload(this.previewMemoryDemo, {
+      action,
+      policy,
+      cacheCapacity,
+    });
+    return { ...this.previewMemoryDemo };
+  }
+
+  async resetMemoryDemo() {
+    if (this.mode === 'live') {
+      return this._fetchJson('/api/cache/memory-pressure/reset', {
+        method: 'POST',
+      });
+    }
+    this.previewMemoryDemo = createDefaultMemoryDemoState();
+    return { ...this.previewMemoryDemo };
   }
 }
 

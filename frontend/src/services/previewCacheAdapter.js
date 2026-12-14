@@ -216,7 +216,12 @@ export function createPolicyInstance(policy, capacity) {
   }
 }
 
-export function simulateComparison(sequence, capacity, resourceLookup = {}) {
+export function simulateComparison(
+  sequence,
+  capacity,
+  resourceLookup = {},
+  { includeTrace = true } = {}
+) {
   const policies = ['FIFO', 'LRU', 'LFU'];
   const results = {};
 
@@ -226,30 +231,33 @@ export function simulateComparison(sequence, capacity, resourceLookup = {}) {
     const tStart = performance.now();
 
     sequence.forEach((key, index) => {
-      const meta = resourceLookup[key] || { title: key };
+      const meta = includeTrace ? resourceLookup[key] || { title: key } : undefined;
       const stepRes = engine.access(key, meta);
-      trace.push({
-        step: index + 1,
-        key,
-        status: stepRes.status,
-        evicted: stepRes.evictedKey,
-        state: stepRes.snapshot.map((e) => ({
-          key: e.key,
-          frequency: e.frequency,
-          nextToEvict: e.nextToEvict,
-        })),
-      });
+      if (includeTrace) {
+        trace.push({
+          step: index + 1,
+          key,
+          status: stepRes.status,
+          evicted: stepRes.evictedKey,
+          state: stepRes.snapshot.map((e) => ({
+            key: e.key,
+            frequency: e.frequency,
+            nextToEvict: e.nextToEvict,
+          })),
+        });
+      }
     });
 
-    const totalTime = Number((performance.now() - tStart).toFixed(3));
+    const totalTime = Number(Math.max(0.001, performance.now() - tStart).toFixed(3));
     const total = sequence.length || 1;
     results[policyName] = {
       hits: engine.hits,
       misses: engine.misses,
       hitRate: Number(((engine.hits / total) * 100).toFixed(2)),
+      missRate: Number(((engine.misses / total) * 100).toFixed(2)),
       evictions: engine.evictions,
       executionTimeMs: totalTime,
-      finalEntries: engine.getEntries(),
+      finalEntries: includeTrace ? engine.getEntries() : [],
       trace,
     };
   }
@@ -323,16 +331,65 @@ export function generateZipfianWorkload(numRequests = 600, poolSize = 24, alpha 
   return seq;
 }
 
-export function runPreviewBenchmarks(capacity = 5, requestCount = 600) {
+export function generateLargePolicyDifferenceWorkload(numRequests = 10000) {
+  const rng = createSeededRng(4242);
+  const seq = [];
+  const cycleLen = 250;
+
+  for (let idx = 0; idx < numRequests; idx++) {
+    const pos = idx % cycleLen;
+    let key;
+
+    if (pos < 100) {
+      if (pos % 2 === 0) {
+        key = rng() < 0.90 ? 'A' : rng() < 0.5 ? 'B' : 'C';
+      } else {
+        key = Math.floor(pos / 2) % 2 === 0 ? 'B' : 'C';
+        if (rng() < 0.10) key = 'A';
+      }
+    } else if (pos < 160) {
+      const sub = (pos - 100) % 5;
+      if (sub === 0 || sub === 1 || sub === 2) {
+        key = rng() < 0.92 ? 'A' : 'B';
+      } else if (sub === 3) {
+        key = rng() < 0.85 ? 'B' : 'C';
+      } else {
+        key = rng() < 0.85 ? 'C' : 'B';
+      }
+    } else {
+      const r = rng();
+      if (r < 0.04) {
+        key = 'A';
+      } else if (pos % 2 === 0) {
+        key = rng() < 0.82 ? 'B' : 'C';
+      } else {
+        key = rng() < 0.82 ? 'C' : 'B';
+      }
+    }
+
+    seq.push(key);
+  }
+
+  return seq;
+}
+
+export function runPreviewBenchmarks(
+  capacity = 5,
+  requestCount = 600,
+  largeRequestCount = 10000,
+  largeCapacity = 2
+) {
   const recencySeq = generateRecencyWorkload(requestCount, 24, capacity);
   const zipfSeq = generateZipfianWorkload(requestCount, 24, 1.3);
+  const largeSeq = generateLargePolicyDifferenceWorkload(largeRequestCount);
 
-  const recencyCmp = simulateComparison(recencySeq, capacity);
-  const zipfCmp = simulateComparison(zipfSeq, capacity);
+  const recencyCmp = simulateComparison(recencySeq, capacity, {}, { includeTrace: false });
+  const zipfCmp = simulateComparison(zipfSeq, capacity, {}, { includeTrace: false });
+  const largeCmp = simulateComparison(largeSeq, largeCapacity, {}, { includeTrace: false });
 
   const capacityScaling = [2, 3, 4, 5, 6, 8, 10].map((cap) => {
-    const r = simulateComparison(generateRecencyWorkload(400, 20, cap), cap).results;
-    const z = simulateComparison(generateZipfianWorkload(400, 20, 1.3), cap).results;
+    const r = simulateComparison(generateRecencyWorkload(400, 20, cap), cap, {}, { includeTrace: false }).results;
+    const z = simulateComparison(generateZipfianWorkload(400, 20, 1.3), cap, {}, { includeTrace: false }).results;
     return {
       capacity: cap,
       recencyFIFO: r.FIFO.hitRate,
@@ -356,21 +413,263 @@ export function runPreviewBenchmarks(capacity = 5, requestCount = 600) {
   return {
     capacity,
     requestCount,
+    largeCapacity,
+    largeRequestCount,
     source: 'preview-local-engine',
     workloads: {
       recencyBiased: {
         label: 'Workload A — Recency-Biased (Phase-Shift Study Bursts)',
         description:
           'Students revise a narrow set of units in bursts before shifting to the next subject. LRU protects active units while LFU suffers from stale frequency counts.',
+        capacity,
+        requestCount,
         metrics: stripTrace(recencyCmp.results),
       },
       zipfian: {
         label: 'Workload B — Skewed / Zipfian (80/20 Popularity)',
         description:
           'A small set of PYQs and lab manuals receive most requests while random notes pass through. LFU retains hot items even across occasional cold scans.',
+        capacity,
+        requestCount,
         metrics: stripTrace(zipfCmp.results),
+      },
+      largePolicyDifference: {
+        label: 'Workload C — Large Policy Difference Benchmark (3-Key Contention)',
+        description:
+          'Deterministic 3-regime workload over keys A, B, and C at capacity 2 combining recency revisits, hot-anchor bursts, and working-set shifts.',
+        capacity: largeCapacity,
+        requestCount: largeRequestCount,
+        keys: ['A', 'B', 'C'],
+        metrics: stripTrace(largeCmp.results),
       },
     },
     capacityScaling,
+  };
+}
+
+const MEM_BASE_RUNTIME_MB = 2.0;
+const MEM_RECORD_FOOTPRINT_MB = 0.02;
+const MEM_CHUNK_SIZE = 250;
+const MEM_CHUNK_BUFFER_ENTRY_MB = 0.005;
+const MEM_CACHE_SLOT_MB = 0.25;
+const MEMORY_LIMIT_ERROR = 'Memory Limit Exceeded — Unable to process workload without optimization.';
+
+export function createDefaultMemoryDemoState() {
+  return {
+    status: 'IDLE',
+    memoryStatus: 'IDLE',
+    cacheStatus: 'DISABLED',
+    datasetSize: 0,
+    keyPoolSize: 0,
+    memoryLimitMb: 64.0,
+    chunkSize: MEM_CHUNK_SIZE,
+    chunksProcessed: 0,
+    cacheCapacity: 16,
+    selectedPolicy: 'LRU',
+    memoryUsageBeforeMb: 0,
+    memoryUsageAfterMb: null,
+    memorySavedMb: 0,
+    memoryReductionPct: 0,
+    memoryExceeded: false,
+    errorMessage: '',
+    activeResult: null,
+    policyComparisons: {},
+    source: 'preview',
+  };
+}
+
+function executeChunkedMemoryWorkload(datasetSize, poolSize, cacheCapacity, policyName, optimizedMb) {
+  const engine = createPolicyInstance(policyName, cacheCapacity);
+  const hotSplit = Math.max(2, Math.floor(poolSize / 4));
+  const midSpan = Math.max(2, Math.floor(poolSize / 3));
+  const midEnd = Math.min(poolSize, hotSplit + midSpan);
+  const labels = Array.from({ length: poolSize }, (_, idx) => `RES_${String(idx + 1).padStart(2, '0')}`);
+
+  let rngState = 7107 >>> 0;
+  const nextU32 = () => {
+    rngState = (Math.imul(rngState, 1664525) + 1013904223) >>> 0;
+    return rngState;
+  };
+
+  let chunksProcessed = 0;
+  let processedRequests = 0;
+  const tStart = performance.now();
+
+  for (let start = 0; start < datasetSize; start += MEM_CHUNK_SIZE) {
+    const end = Math.min(datasetSize, start + MEM_CHUNK_SIZE);
+    const chunk = [];
+    for (let i = start; i < end; i += 1) {
+      const pos = i % 200;
+      const roll = (nextU32() % 1000) / 1000.0;
+      const draw = nextU32();
+      let keyIdx;
+      if (pos < 80) {
+        keyIdx = roll < 0.82 ? draw % hotSplit : draw % poolSize;
+      } else if (pos < 140) {
+        keyIdx =
+          roll < 0.82 && midEnd > hotSplit
+            ? hotSplit + (draw % (midEnd - hotSplit))
+            : draw % poolSize;
+      } else {
+        const unit = draw / 4294967296.0;
+        keyIdx = Math.min(poolSize - 1, Math.floor(Math.pow(unit, 2.2) * poolSize));
+      }
+      chunk.push(labels[keyIdx]);
+    }
+    chunksProcessed += 1;
+    for (const key of chunk) {
+      engine.access(key, { title: key });
+      processedRequests += 1;
+    }
+  }
+
+  const elapsedMs = Number(Math.max(0.01, performance.now() - tStart).toFixed(2));
+  const total = engine.hits + engine.misses;
+  const hitRate = total > 0 ? Number(((engine.hits / total) * 100.0).toFixed(2)) : 0.0;
+
+  return {
+    policy: policyName,
+    cacheCapacity,
+    hits: engine.hits,
+    misses: engine.misses,
+    evictions: engine.evictions,
+    hitRate,
+    processedRequests,
+    chunksProcessed,
+    memoryUsageAfterMb: optimizedMb,
+    executionTimeMs: elapsedMs,
+    retainedKeys: engine.getEntries().map((e) => e.key),
+  };
+}
+
+export function injectPreviewMemoryWorkload({
+  datasetSize = 10000,
+  memoryLimitMb = 64.0,
+  cacheCapacity = 16,
+  policy = 'LRU',
+} = {}) {
+  const safeSize = Math.min(50000, Math.max(100, Number(datasetSize) || 10000));
+  const safeLimit = Math.min(2048, Math.max(4, Number(memoryLimitMb) || 64));
+  const safeCapacity = Math.min(128, Math.max(2, Number(cacheCapacity) || 16));
+  const normalizedPolicy = ['FIFO', 'LRU', 'LFU'].includes(String(policy).toUpperCase())
+    ? String(policy).toUpperCase()
+    : 'LRU';
+  const poolSize = Math.max(safeCapacity * 2, 16);
+  const beforeMb = Number((MEM_BASE_RUNTIME_MB + safeSize * MEM_RECORD_FOOTPRINT_MB).toFixed(2));
+  const exceeded = beforeMb > safeLimit;
+
+  return {
+    status: exceeded ? 'PRESSURE_DETECTED' : 'WITHIN_LIMIT',
+    memoryStatus: exceeded ? 'EXCEEDED' : 'WITHIN_LIMIT',
+    cacheStatus: 'DISABLED',
+    datasetSize: safeSize,
+    keyPoolSize: poolSize,
+    memoryLimitMb: Number(safeLimit.toFixed(2)),
+    chunkSize: MEM_CHUNK_SIZE,
+    chunksProcessed: 0,
+    cacheCapacity: safeCapacity,
+    selectedPolicy: normalizedPolicy,
+    memoryUsageBeforeMb: beforeMb,
+    memoryUsageAfterMb: null,
+    memorySavedMb: 0,
+    memoryReductionPct: 0,
+    memoryExceeded: exceeded,
+    errorMessage: exceeded ? MEMORY_LIMIT_ERROR : '',
+    activeResult: null,
+    policyComparisons: {},
+    source: 'preview',
+  };
+}
+
+export function optimizePreviewMemoryWorkload(currentDemo, {
+  action = 'optimize_policy',
+  policy = null,
+  cacheCapacity = null,
+} = {}) {
+  if (!currentDemo || currentDemo.datasetSize <= 0) {
+    throw new Error('Inject a large dataset before running cache optimization.');
+  }
+
+  const targetPolicy =
+    policy && ['FIFO', 'LRU', 'LFU'].includes(String(policy).toUpperCase())
+      ? String(policy).toUpperCase()
+      : currentDemo.selectedPolicy;
+  const targetCapacity =
+    cacheCapacity !== null && cacheCapacity !== undefined
+      ? Math.min(128, Math.max(2, Number(cacheCapacity) || currentDemo.cacheCapacity))
+      : currentDemo.cacheCapacity;
+  const poolSize = Math.max(targetCapacity * 2, 16);
+  const activeChunkLen = Math.min(currentDemo.datasetSize, MEM_CHUNK_SIZE);
+  const optimizedMb = Number(
+    (
+      MEM_BASE_RUNTIME_MB +
+      activeChunkLen * MEM_CHUNK_BUFFER_ENTRY_MB +
+      targetCapacity * MEM_CACHE_SLOT_MB
+    ).toFixed(2)
+  );
+
+  const existingComparisons =
+    targetCapacity === currentDemo.cacheCapacity && poolSize === currentDemo.keyPoolSize
+      ? { ...(currentDemo.policyComparisons || {}) }
+      : {};
+
+  if (optimizedMb > currentDemo.memoryLimitMb) {
+    return {
+      ...currentDemo,
+      status: 'OPTIMIZATION_FAILED',
+      memoryStatus: 'EXCEEDED',
+      cacheStatus: action === 'enable_cache' ? 'ENABLED' : 'OPTIMIZED',
+      keyPoolSize: poolSize,
+      cacheCapacity: targetCapacity,
+      selectedPolicy: targetPolicy,
+      chunksProcessed: 0,
+      memoryUsageAfterMb: optimizedMb,
+      memorySavedMb: 0,
+      memoryReductionPct: 0,
+      memoryExceeded: true,
+      errorMessage: `${MEMORY_LIMIT_ERROR} Bounded cache footprint (${optimizedMb.toFixed(2)} MB) still exceeds configured limit (${currentDemo.memoryLimitMb.toFixed(2)} MB).`,
+      activeResult: null,
+      policyComparisons: {},
+      source: 'preview',
+    };
+  }
+
+  const policiesToRun = action === 'compare_all' ? ['FIFO', 'LRU', 'LFU'] : [targetPolicy];
+  for (const pol of policiesToRun) {
+    existingComparisons[pol] = executeChunkedMemoryWorkload(
+      currentDemo.datasetSize,
+      poolSize,
+      targetCapacity,
+      pol,
+      optimizedMb
+    );
+  }
+
+  const activeOutcome = existingComparisons[targetPolicy];
+  const beforeMb = currentDemo.memoryUsageBeforeMb;
+  const savedMb = Number(Math.max(0, beforeMb - optimizedMb).toFixed(2));
+  const reductionPct =
+    beforeMb > 0 ? Number(Math.max(0, ((beforeMb - optimizedMb) / beforeMb) * 100.0).toFixed(1)) : 0;
+
+  return {
+    status: action === 'enable_cache' ? 'CACHE_ENABLED' : 'OPTIMIZED',
+    memoryStatus: 'OPTIMIZED',
+    cacheStatus: action === 'enable_cache' ? 'ENABLED' : 'OPTIMIZED',
+    datasetSize: currentDemo.datasetSize,
+    keyPoolSize: poolSize,
+    memoryLimitMb: currentDemo.memoryLimitMb,
+    chunkSize: MEM_CHUNK_SIZE,
+    chunksProcessed: Math.ceil(currentDemo.datasetSize / MEM_CHUNK_SIZE),
+    cacheCapacity: targetCapacity,
+    selectedPolicy: targetPolicy,
+    memoryUsageBeforeMb: beforeMb,
+    memoryUsageAfterMb: optimizedMb,
+    memorySavedMb: savedMb,
+    memoryReductionPct: reductionPct,
+    memoryExceeded: false,
+    errorMessage: '',
+    activeResult: activeOutcome,
+    policyComparisons: existingComparisons,
+    source: 'preview',
   };
 }
