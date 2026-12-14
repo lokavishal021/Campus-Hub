@@ -20,14 +20,18 @@ def load_backend_env(env_path: Path | None = None, *, override: bool = False) ->
 
 
 def _parse_cors_origins(raw_value: str | None) -> List[str]:
-    """Parse comma-separated CORS origins with React/Vite dev defaults."""
+    """Parse comma-separated CORS origins with React/Vite dev and Render defaults."""
     if not raw_value:
-        return [
+        origins = [
             "http://localhost:3000",
             "http://127.0.0.1:3000",
             "http://localhost:5173",
             "http://127.0.0.1:5173",
         ]
+        render_url = (os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+        if render_url and render_url not in origins:
+            origins.append(render_url)
+        return origins
     return [origin.strip() for origin in raw_value.split(",") if origin.strip()]
 
 
@@ -60,7 +64,11 @@ class Settings:
         default_factory=lambda: os.getenv("UPLOAD_DIR", "uploads")
     )
     BASE_URL: str = field(
-        default_factory=lambda: os.getenv("BASE_URL", "http://localhost:8000").rstrip("/")
+        default_factory=lambda: (
+            os.getenv("BASE_URL")
+            or os.getenv("RENDER_EXTERNAL_URL")
+            or "http://localhost:8000"
+        ).rstrip("/")
     )
 
     @property

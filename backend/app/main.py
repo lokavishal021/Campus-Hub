@@ -4,8 +4,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.routes import api_router, frontend_api_router
@@ -26,12 +27,47 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
         mongo_repository.close_connection()
 
 
+def _mount_frontend_spa(application: FastAPI, dist_dir: Path) -> None:
+    """Serve the built React/Vite SPA from FastAPI when ``frontend/dist`` exists."""
+    resolved_dist = dist_dir.resolve()
+    index_file = resolved_dist / "index.html"
+    if not index_file.is_file():
+        return
+
+    assets_dir = resolved_dist / "assets"
+    if assets_dir.is_dir():
+        application.mount(
+            "/assets",
+            StaticFiles(directory=str(assets_dir)),
+            name="frontend-assets",
+        )
+
+    @application.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa(full_path: str) -> FileResponse:
+        normalized = full_path.lstrip("/")
+        if (
+            normalized == "api"
+            or normalized.startswith("api/")
+            or normalized == "uploads"
+            or normalized.startswith("uploads/")
+        ):
+            raise HTTPException(status_code=404, detail="Not Found")
+
+        if normalized:
+            candidate = (resolved_dist / normalized).resolve()
+            if candidate.is_relative_to(resolved_dist) and candidate.is_file():
+                return FileResponse(candidate)
+
+        return FileResponse(index_file)
+
+
 def create_app(
     *,
     upload_dir: Path | None = None,
     base_url: str | None = None,
     repository: Any = mongo_repository,
     cache_service: CacheService | None = None,
+    frontend_dist: Path | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     application = FastAPI(
@@ -74,6 +110,13 @@ def create_app(
 
     application.include_router(api_router, prefix=settings.API_PREFIX)
     application.include_router(frontend_api_router, prefix="/api")
+
+    resolved_dist = (
+        Path(__file__).resolve().parents[2] / "frontend" / "dist"
+        if frontend_dist is None
+        else Path(frontend_dist)
+    )
+    _mount_frontend_spa(application, resolved_dist)
     return application
 
 

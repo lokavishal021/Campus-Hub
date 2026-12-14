@@ -12,6 +12,8 @@ from threading import RLock
 from time import perf_counter
 from typing import Any, Optional
 
+from pymongo.errors import PyMongoError
+
 from app.cache import CacheManager
 from app.interfaces import mongo_repository
 from app.schemas.cache import (
@@ -578,11 +580,16 @@ class CacheService:
 
             # Resolve resource metadata read-only once per unique key without altering DB counts.
             metadata_cache: dict[str, dict[str, Any]] = {}
+            db_available = True
             for raw_key in sequence:
                 lookup = str(raw_key).strip()
-                if not lookup or lookup in metadata_cache:
+                if not lookup or lookup in metadata_cache or not db_available:
                     continue
-                fetched = self._repository.get_resource(lookup)
+                try:
+                    fetched = self._repository.get_resource(lookup)
+                except PyMongoError:
+                    db_available = False
+                    fetched = None
                 if fetched is not None:
                     doc = deepcopy(fetched)
                     canonical = str(doc.get("cacheKey") or doc.get("id") or lookup)

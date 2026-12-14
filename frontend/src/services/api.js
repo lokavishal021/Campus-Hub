@@ -12,7 +12,17 @@ import {
   optimizePreviewMemoryWorkload,
 } from './previewCacheAdapter';
 
-const DEFAULT_API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+function resolveDefaultApiBase() {
+  if (import.meta.env.VITE_API_BASE_URL) {
+    return import.meta.env.VITE_API_BASE_URL;
+  }
+  if (typeof window !== 'undefined' && !['5173', '3000'].includes(window.location.port)) {
+    return window.location.origin;
+  }
+  return 'http://localhost:8000';
+}
+
+const DEFAULT_API_BASE = resolveDefaultApiBase();
 const CACHE_POLICIES = ['FIFO', 'LRU', 'LFU'];
 
 class CampusHubApiClient {
